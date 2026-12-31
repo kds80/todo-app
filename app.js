@@ -11,22 +11,193 @@
       id: "…",
       text: "Buy milk",
       completed: false,
-      dueDate: "2026-11-21"   // or null when there is no due date
+      dueDate: "2026-11-21",   // or null when there is no due date
+      category: "Shopping",
+      categoryManual: false    // true after the user picks a category
     }
 
   dueDate uses the same text an <input type="date"> gives us: "YYYY-MM-DD".
   Todos saved before due dates existed have no dueDate field. Those still load.
+  Todos saved before categories existed have no category field. Those are
+  categorized from their text when the list loads.
 */
 
 // Saved under this name in the browser's localStorage.
 // localStorage keeps the list after a refresh, but only in this browser.
 const STORAGE_KEY = "todos-v1";
 
+// Used when no keyword matches. Also the choice shown for a todo
+// whose saved category is missing or not in the list below.
+const FALLBACK_CATEGORY = "Other";
+
+/*
+  Keyword rules for automatic categories.
+
+  This is the one place to edit when a category needs a new word.
+  Add the word to that category's keywords list. Matching is
+  case-insensitive and looks at whole words only, so "work" does
+  not match "homework".
+
+  A simple plural is accepted too: "email" also matches "emails",
+  and "tax" also matches "taxes". List irregular forms yourself
+  ("child" will not become "children" on its own).
+
+  If two categories both match, the one with more matching keywords
+  wins. A remaining tie goes to the longer keyword, so "buy medicine"
+  lands in Health ("medicine") rather than Shopping ("buy").
+*/
+const CATEGORY_RULES = [
+  {
+    name: "Work",
+    keywords: [
+      "work",
+      "office",
+      "meeting",
+      "email",
+      "project",
+      "deadline",
+      "client",
+      "boss",
+      "report",
+      "presentation",
+      "standup",
+      "interview",
+      "coworker",
+      "colleague",
+      "manager",
+      "resume",
+      "slides",
+      "sprint",
+    ],
+  },
+  {
+    name: "Personal",
+    keywords: [
+      "personal",
+      "birthday",
+      "friend",
+      "family",
+      "hobby",
+      "vacation",
+      "gift",
+      "party",
+      "movie",
+      "wedding",
+      "anniversary",
+      "haircut",
+    ],
+  },
+  {
+    name: "Shopping",
+    keywords: [
+      "buy",
+      "shop",
+      "shopping",
+      "grocery",
+      "groceries",
+      "milk",
+      "bread",
+      "store",
+      "mall",
+      "amazon",
+      "order",
+      "cart",
+      "purchase",
+      "supermarket",
+      "costco",
+    ],
+  },
+  {
+    name: "Health",
+    keywords: [
+      "health",
+      "doctor",
+      "dentist",
+      "gym",
+      "workout",
+      "work out",
+      "medicine",
+      "pharmacy",
+      "prescription",
+      "hospital",
+      "clinic",
+      "yoga",
+      "exercise",
+      "vitamin",
+      "therapy",
+      "checkup",
+      "appointment",
+    ],
+  },
+  {
+    name: "Home",
+    keywords: [
+      "home",
+      "clean",
+      "cleaning",
+      "laundry",
+      "dishes",
+      "vacuum",
+      "repair",
+      "plumber",
+      "kitchen",
+      "bathroom",
+      "garden",
+      "mow",
+      "trash",
+      "recycle",
+      "furniture",
+      "paint",
+    ],
+  },
+  {
+    name: "Finance",
+    keywords: [
+      "pay",
+      "bill",
+      "bank",
+      "tax",
+      "budget",
+      "rent",
+      "invoice",
+      "salary",
+      "money",
+      "credit",
+      "loan",
+      "insurance",
+      "invest",
+      "savings",
+      "expense",
+    ],
+  },
+  {
+    name: "Errands",
+    keywords: [
+      "errand",
+      "pickup",
+      "pick up",
+      "drop off",
+      "dropoff",
+      "post office",
+      "mail",
+      "package",
+      "return",
+      "dry cleaning",
+      "gas",
+      "fuel",
+      "dmv",
+    ],
+  },
+];
+
 // The list we draw on the page. Filled from localStorage on startup.
 let todos = [];
 
 // Which filter button is selected: "all", "active", or "completed".
 let currentFilter = "all";
+
+// Which category is selected in the dropdown: "all", or a category name.
+let currentCategory = "all";
 
 // While a date is being typed, several changes arrive close together
 // (month, then day, then year). This timer waits so we paint the finished date.
@@ -42,10 +213,12 @@ const footer = document.querySelector("#todo-footer");
 const remainingCount = document.querySelector("#remaining-count");
 const clearCompletedButton = document.querySelector("#clear-completed");
 const filterButtons = document.querySelectorAll("[data-filter]");
+const categoryFilter = document.querySelector("#category-filter");
 
 form.addEventListener("submit", onAddTodo);
 list.addEventListener("change", onToggleTodo);
 list.addEventListener("change", onDueDateChange);
+list.addEventListener("change", onCategoryChange);
 // focusout bubbles, unlike blur, so the list can hear it.
 // It runs when the user leaves a row's date field.
 list.addEventListener("focusout", onDueDateBlur);
@@ -55,6 +228,11 @@ clearCompletedButton.addEventListener("click", onClearCompleted);
 filterButtons.forEach(function (button) {
   button.addEventListener("click", onFilterClick);
 });
+categoryFilter.addEventListener("change", onCategoryFilterChange);
+
+// Fill the category dropdown from the same list the rules use,
+// so a new category in CATEGORY_RULES shows up here too.
+fillCategoryFilter();
 
 // Read any saved list, then draw it. A refresh comes back through here.
 // `function loadTodos` is declared further down. Function declarations can be
@@ -77,6 +255,9 @@ function onAddTodo(event) {
     text: text,
     completed: false,
     dueDate: normalizeDueDate(dueDateInput.value),
+    // Guess a category from the words in the text. The user can change it later.
+    category: categorize(text),
+    categoryManual: false,
   });
 
   input.value = "";
@@ -196,6 +377,31 @@ function paintDueAppearance(dueInput) {
   }
 }
 
+function onCategoryChange(event) {
+  const select = event.target.closest("[data-action='set-category']");
+  if (!select) {
+    return;
+  }
+
+  const id = select.closest("[data-id]").dataset.id;
+  const todo = findTodo(id);
+  if (!todo) {
+    return;
+  }
+
+  const next = normalizeCategory(select.value);
+  if (!next) {
+    return;
+  }
+
+  // A manual choice sticks. Later loads keep this category
+  // instead of guessing again from the text.
+  todo.category = next;
+  todo.categoryManual = true;
+  saveTodos();
+  render();
+}
+
 function onClearDueDate(event) {
   const button = event.target.closest("[data-action='clear-due']");
   if (!button) {
@@ -246,8 +452,8 @@ function loadTodos() {
       return;
     }
     // Ignore rows that are not the shape we save, so a bad edit cannot crash the page.
-    // Then fill in dueDate. Old rows have no date, and that is valid.
-    todos = parsed.filter(isValidTodo).map(withDueDate);
+    // Then fill in dueDate and category. Old rows may have neither, and that is valid.
+    todos = parsed.filter(isValidTodo).map(withSavedFields);
   } catch (error) {
     console.warn("Could not read saved todos. Starting with an empty list.", error);
     todos = [];
@@ -262,6 +468,8 @@ function saveTodos() {
       text: item.text,
       completed: item.completed,
       dueDate: item.dueDate,
+      category: item.category,
+      categoryManual: item.categoryManual === true,
     };
   });
 
@@ -274,8 +482,8 @@ function saveTodos() {
 }
 
 function isValidTodo(item) {
-  // dueDate is optional on purpose. A todo saved by an older version
-  // of this app has id, text, and completed, and nothing else.
+  // dueDate and category are optional on purpose. A todo saved by an
+  // older version of this app has id, text, and completed, and nothing else.
   return (
     item !== null &&
     typeof item === "object" &&
@@ -285,13 +493,89 @@ function isValidTodo(item) {
   );
 }
 
-function withDueDate(item) {
+function withSavedFields(item) {
+  const savedCategory = normalizeCategory(item.category);
+  // A saved category wins, including one the user picked by hand.
+  // A missing or unknown category is filled in from the todo text.
+  const category = savedCategory || categorize(item.text);
+
   return {
     id: item.id,
     text: item.text,
     completed: item.completed,
     dueDate: normalizeDueDate(item.dueDate),
+    category: category,
+    categoryManual: item.categoryManual === true && savedCategory !== null,
   };
+}
+
+// Keep a category only when it is one of the names this app knows.
+function normalizeCategory(value) {
+  if (typeof value !== "string" || value === "") {
+    return null;
+  }
+  const names = allCategories();
+  for (let i = 0; i < names.length; i++) {
+    if (names[i] === value) {
+      return value;
+    }
+  }
+  return null;
+}
+
+function allCategories() {
+  const names = CATEGORY_RULES.map(function (rule) {
+    return rule.name;
+  });
+  names.push(FALLBACK_CATEGORY);
+  return names;
+}
+
+// Pick a category from the todo text. Runs entirely in the browser.
+function categorize(text) {
+  let bestName = FALLBACK_CATEGORY;
+  let bestScore = 0;
+  let bestKeywordLength = 0;
+
+  CATEGORY_RULES.forEach(function (rule) {
+    let score = 0;
+    let longestMatch = 0;
+
+    rule.keywords.forEach(function (keyword) {
+      if (matchesKeyword(text, keyword)) {
+        score += 1;
+        if (keyword.length > longestMatch) {
+          longestMatch = keyword.length;
+        }
+      }
+    });
+
+    const betterScore = score > bestScore;
+    const longerTie = score === bestScore && score > 0 && longestMatch > bestKeywordLength;
+    if (betterScore || longerTie) {
+      bestName = rule.name;
+      bestScore = score;
+      bestKeywordLength = longestMatch;
+    }
+  });
+
+  return bestName;
+}
+
+// True when the text contains this keyword as a whole word, ignoring case.
+// "email" matches "Email the team" and "emails", but not "voicemail".
+function matchesKeyword(text, keyword) {
+  const escaped = escapeForRegExp(keyword);
+  // Phrases such as "pick up" already include their own spaces.
+  // Single words also accept a simple plural ending in s or es.
+  const plural = keyword.indexOf(" ") === -1 && !/s$/i.test(keyword) ? "(?:s|es)?" : "";
+  const pattern = new RegExp("\\b" + escaped + plural + "\\b", "i");
+  return pattern.test(text);
+}
+
+// Turn a keyword into text that is safe to put inside a regular expression.
+function escapeForRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 // Keep a date only when it is a real calendar day in "YYYY-MM-DD" form.
@@ -337,19 +621,35 @@ function onFilterClick(event) {
   render();
 }
 
+function onCategoryFilterChange() {
+  currentCategory = categoryFilter.value;
+  render();
+}
+
+function fillCategoryFilter() {
+  allCategories().forEach(function (name) {
+    const option = document.createElement("option");
+    option.value = name;
+    option.textContent = name;
+    categoryFilter.appendChild(option);
+  });
+}
+
 // The footer count uses every todo. The list itself uses this filtered copy.
+// Status (All / Active / Completed) and category both apply.
 function visibleTodos() {
-  if (currentFilter === "active") {
-    return todos.filter(function (item) {
-      return item.completed === false;
-    });
-  }
-  if (currentFilter === "completed") {
-    return todos.filter(function (item) {
-      return item.completed === true;
-    });
-  }
-  return todos;
+  return todos.filter(function (item) {
+    if (currentFilter === "active" && item.completed) {
+      return false;
+    }
+    if (currentFilter === "completed" && !item.completed) {
+      return false;
+    }
+    if (currentCategory !== "all" && item.category !== currentCategory) {
+      return false;
+    }
+    return true;
+  });
 }
 
 // Rebuild the list from the `todos` array. The page is a view of that array.
@@ -363,9 +663,15 @@ function render() {
   const visible = visibleTodos();
   list.innerHTML = "";
 
-  visible.forEach(function (todo) {
-    list.appendChild(renderTodo(todo));
-  });
+  // "All categories" groups the visible todos under each category name.
+  // A single category shows a plain list, still filtered by All / Active / Completed.
+  if (currentCategory === "all") {
+    appendGroupedTodos(visible);
+  } else {
+    visible.forEach(function (todo) {
+      list.appendChild(renderTodo(todo));
+    });
+  }
 
   const isEmpty = visible.length === 0;
   emptyState.textContent = emptyMessage();
@@ -387,13 +693,42 @@ function emptyMessage() {
   if (todos.length === 0) {
     return "Nothing here yet. Add a task above.";
   }
+
+  const categoryBit = currentCategory === "all" ? "" : currentCategory.toLowerCase() + " ";
   if (currentFilter === "active") {
-    return "No active tasks.";
+    return "No active " + categoryBit + "tasks.";
   }
   if (currentFilter === "completed") {
-    return "No completed tasks.";
+    return "No completed " + categoryBit + "tasks.";
+  }
+  if (currentCategory !== "all") {
+    return "No " + categoryBit + "tasks.";
   }
   return "Nothing here yet. Add a task above.";
+}
+
+// Draw a heading, then the todos in that category. Empty categories are skipped.
+function appendGroupedTodos(visible) {
+  allCategories().forEach(function (name) {
+    const group = visible.filter(function (todo) {
+      return todo.category === name;
+    });
+    if (group.length === 0) {
+      return;
+    }
+
+    list.appendChild(renderCategoryHeading(name, group.length));
+    group.forEach(function (todo) {
+      list.appendChild(renderTodo(todo));
+    });
+  });
+}
+
+function renderCategoryHeading(name, count) {
+  const heading = document.createElement("li");
+  heading.className = "category-heading";
+  heading.textContent = count === 1 ? name + " · 1 task" : name + " · " + count + " tasks";
+  return heading;
 }
 
 function renderTodo(todo) {
@@ -423,14 +758,22 @@ function renderTodo(todo) {
   const body = document.createElement("div");
   body.className = "todo-body";
 
+  const heading = document.createElement("div");
+  heading.className = "todo-heading";
+
   const text = document.createElement("span");
   text.className = "todo-text";
   text.textContent = todo.text;
-  body.appendChild(text);
+  heading.appendChild(text);
+  heading.appendChild(renderCategoryLabel(todo));
+  body.appendChild(heading);
 
   if (todo.dueDate) {
     body.appendChild(renderDueSummary(todo, status));
   }
+
+  // The dropdown is how a category is changed after the todo exists.
+  body.appendChild(renderCategoryEditor(todo));
 
   // The date field on the row is how a date is changed after the todo exists.
   body.appendChild(renderDueEditor(todo));
@@ -446,6 +789,51 @@ function renderTodo(todo) {
   item.appendChild(body);
   item.appendChild(removeButton);
   return item;
+}
+
+// A small colored name next to the todo text. The name is written out,
+// so the category is still clear if the color is hard to see.
+function renderCategoryLabel(todo) {
+  const label = document.createElement("span");
+  label.className = "category-label category-" + categoryClass(todo.category);
+  label.textContent = todo.category;
+  return label;
+}
+
+function categoryClass(name) {
+  return String(name)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-");
+}
+
+// A dropdown under the task. Changing it saves the new category
+// and marks the choice as manual, so it is not overwritten later.
+function renderCategoryEditor(todo) {
+  const editor = document.createElement("div");
+  editor.className = "category-editor";
+
+  const label = document.createElement("label");
+  label.className = "category-editor-label";
+
+  const labelText = document.createElement("span");
+  labelText.textContent = "Category";
+
+  const select = document.createElement("select");
+  select.dataset.action = "set-category";
+  select.setAttribute("aria-label", "Category for " + todo.text);
+
+  allCategories().forEach(function (name) {
+    const option = document.createElement("option");
+    option.value = name;
+    option.textContent = name;
+    option.selected = name === todo.category;
+    select.appendChild(option);
+  });
+
+  label.appendChild(labelText);
+  label.appendChild(select);
+  editor.appendChild(label);
+  return editor;
 }
 
 // The friendly line under the todo text, plus an Overdue or Due today label.
