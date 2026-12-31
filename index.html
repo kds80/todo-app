@@ -50,6 +50,18 @@
       </form>
 
       <section class="list-panel" aria-label="Todo list">
+        <!--
+          Category filter. It works together with All / Active / Completed.
+          "All categories" also groups the list under each category name.
+          app.js fills in the category names from the keyword rules.
+        -->
+        <div class="category-toolbar">
+          <label for="category-filter">Category</label>
+          <select id="category-filter">
+            <option value="all">All categories</option>
+          </select>
+        </div>
+
         <!-- Shown when the current filter has nothing to display. -->
         <p id="empty-state" class="empty-state">Nothing here yet. Add a task above.</p>
 

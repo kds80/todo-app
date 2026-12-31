@@ -196,6 +196,9 @@ let todos = [];
 // Which filter button is selected: "all", "active", or "completed".
 let currentFilter = "all";
 
+// Which category is selected in the dropdown: "all", or a category name.
+let currentCategory = "all";
+
 // While a date is being typed, several changes arrive close together
 // (month, then day, then year). This timer waits so we paint the finished date.
 let dueDatePaintTimer = null;
@@ -210,6 +213,7 @@ const footer = document.querySelector("#todo-footer");
 const remainingCount = document.querySelector("#remaining-count");
 const clearCompletedButton = document.querySelector("#clear-completed");
 const filterButtons = document.querySelectorAll("[data-filter]");
+const categoryFilter = document.querySelector("#category-filter");
 
 form.addEventListener("submit", onAddTodo);
 list.addEventListener("change", onToggleTodo);
@@ -224,6 +228,11 @@ clearCompletedButton.addEventListener("click", onClearCompleted);
 filterButtons.forEach(function (button) {
   button.addEventListener("click", onFilterClick);
 });
+categoryFilter.addEventListener("change", onCategoryFilterChange);
+
+// Fill the category dropdown from the same list the rules use,
+// so a new category in CATEGORY_RULES shows up here too.
+fillCategoryFilter();
 
 // Read any saved list, then draw it. A refresh comes back through here.
 // `function loadTodos` is declared further down. Function declarations can be
@@ -612,19 +621,35 @@ function onFilterClick(event) {
   render();
 }
 
+function onCategoryFilterChange() {
+  currentCategory = categoryFilter.value;
+  render();
+}
+
+function fillCategoryFilter() {
+  allCategories().forEach(function (name) {
+    const option = document.createElement("option");
+    option.value = name;
+    option.textContent = name;
+    categoryFilter.appendChild(option);
+  });
+}
+
 // The footer count uses every todo. The list itself uses this filtered copy.
+// Status (All / Active / Completed) and category both apply.
 function visibleTodos() {
-  if (currentFilter === "active") {
-    return todos.filter(function (item) {
-      return item.completed === false;
-    });
-  }
-  if (currentFilter === "completed") {
-    return todos.filter(function (item) {
-      return item.completed === true;
-    });
-  }
-  return todos;
+  return todos.filter(function (item) {
+    if (currentFilter === "active" && item.completed) {
+      return false;
+    }
+    if (currentFilter === "completed" && !item.completed) {
+      return false;
+    }
+    if (currentCategory !== "all" && item.category !== currentCategory) {
+      return false;
+    }
+    return true;
+  });
 }
 
 // Rebuild the list from the `todos` array. The page is a view of that array.
@@ -638,9 +663,15 @@ function render() {
   const visible = visibleTodos();
   list.innerHTML = "";
 
-  visible.forEach(function (todo) {
-    list.appendChild(renderTodo(todo));
-  });
+  // "All categories" groups the visible todos under each category name.
+  // A single category shows a plain list, still filtered by All / Active / Completed.
+  if (currentCategory === "all") {
+    appendGroupedTodos(visible);
+  } else {
+    visible.forEach(function (todo) {
+      list.appendChild(renderTodo(todo));
+    });
+  }
 
   const isEmpty = visible.length === 0;
   emptyState.textContent = emptyMessage();
@@ -662,13 +693,42 @@ function emptyMessage() {
   if (todos.length === 0) {
     return "Nothing here yet. Add a task above.";
   }
+
+  const categoryBit = currentCategory === "all" ? "" : currentCategory.toLowerCase() + " ";
   if (currentFilter === "active") {
-    return "No active tasks.";
+    return "No active " + categoryBit + "tasks.";
   }
   if (currentFilter === "completed") {
-    return "No completed tasks.";
+    return "No completed " + categoryBit + "tasks.";
+  }
+  if (currentCategory !== "all") {
+    return "No " + categoryBit + "tasks.";
   }
   return "Nothing here yet. Add a task above.";
+}
+
+// Draw a heading, then the todos in that category. Empty categories are skipped.
+function appendGroupedTodos(visible) {
+  allCategories().forEach(function (name) {
+    const group = visible.filter(function (todo) {
+      return todo.category === name;
+    });
+    if (group.length === 0) {
+      return;
+    }
+
+    list.appendChild(renderCategoryHeading(name, group.length));
+    group.forEach(function (todo) {
+      list.appendChild(renderTodo(todo));
+    });
+  });
+}
+
+function renderCategoryHeading(name, count) {
+  const heading = document.createElement("li");
+  heading.className = "category-heading";
+  heading.textContent = count === 1 ? name + " · 1 task" : name + " · " + count + " tasks";
+  return heading;
 }
 
 function renderTodo(todo) {
