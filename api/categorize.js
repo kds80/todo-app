@@ -10,6 +10,13 @@
   The caller must send a signed-in Supabase access token:
     Authorization: Bearer <access_token>
   The function checks that token with Supabase before calling Gemini.
+
+  The website calls this from the same origin, so the browser does not
+  need CORS for that path. The Chrome extension calls it from a
+  chrome-extension:// origin, so this function answers the OPTIONS
+  preflight and sends CORS headers for the production site and for
+  unpacked or packed extension origins. CORS does not replace the
+  token check: a request still needs a valid Supabase access token.
 */
 
 const SUPABASE_URL = "https://uglyzccdwnuyvsqeiith.supabase.co";
@@ -38,7 +45,24 @@ const RATE_WINDOW_MS = 60 * 1000;
 const RATE_MAX = 30;
 const rateHits = new Map();
 
+// Public production site. The ksardesai-gmailcoms-projects alias sits
+// behind Vercel login, so the extension and README use this host.
+const SITE_ORIGIN = "https://todo-app-blush-three-89.vercel.app";
+
+// Chrome extension ids are 32 characters, each a letter from a to p.
+const EXTENSION_ORIGIN = /^chrome-extension:\/\/[a-p]{32}$/;
+
 module.exports = async function categorize(req, res) {
+  applyCors(req, res);
+
+  // Browsers send OPTIONS before a cross-origin POST that includes
+  // Authorization. Preflight has no token, so answer it before auth.
+  if (req.method === "OPTIONS") {
+    res.statusCode = 204;
+    res.end();
+    return;
+  }
+
   if (req.method !== "POST") {
     sendJson(res, 405, { error: "Use POST." });
     return;
@@ -92,6 +116,33 @@ function sendJson(res, status, body) {
   res.statusCode = status;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.end(JSON.stringify(body));
+}
+
+function requestOrigin(req) {
+  return req.headers.origin || req.headers.Origin || "";
+}
+
+function isAllowedOrigin(origin) {
+  if (origin === SITE_ORIGIN) {
+    return true;
+  }
+  return EXTENSION_ORIGIN.test(origin);
+}
+
+// Echo the request Origin only when it is the production site or a
+// Chrome extension. Unknown origins get no Allow-Origin header, so a
+// browser will hide the response. The auth check still runs for POST.
+function applyCors(req, res) {
+  const origin = requestOrigin(req);
+  if (!isAllowedOrigin(origin)) {
+    return;
+  }
+
+  res.setHeader("Access-Control-Allow-Origin", origin);
+  res.setHeader("Vary", "Origin");
+  res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
+  res.setHeader("Access-Control-Max-Age", "86400");
 }
 
 function readBearerToken(req) {

@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<!--
+  Toolbar popup for the shared household list.
+  popup.css controls the look. popup.js controls the behavior.
+  supabase-js is vendored in vendor/ because Manifest V3 cannot load a CDN script.
+  There are no inline scripts: Chrome's extension CSP would block them.
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Household Todos</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="popup-header">
+      <p class="eyebrow">Household</p>
+      <h1>Todos</h1>
+    </header>
+
+    <p id="status-banner" class="status-banner is-hidden" role="status"></p>
+
+    <!-- Shown when nobody is signed in. Magic links cannot return to an extension popup. -->
+    <section id="auth-screen" class="panel is-hidden" aria-labelledby="auth-heading">
+      <h2 id="auth-heading">Sign in</h2>
+      <p class="panel-copy">Use the email and password for this household list.</p>
+
+      <form id="auth-form" class="stack-form">
+        <label for="auth-email">Email</label>
+        <input id="auth-email" name="email" type="email" autocomplete="username" required />
+
+        <label for="auth-password">Password</label>
+        <input
+          id="auth-password"
+          name="password"
+          type="password"
+          autocomplete="current-password"
+          minlength="6"
+          required
+        />
+
+        <button type="submit">Sign in</button>
+      </form>
+
+      <p class="panel-copy site-help">
+        Need an account, a password reset, or household setup?
+        <a id="auth-site-link" href="https://todo-app-blush-three-89.vercel.app" target="_blank" rel="noopener noreferrer">Open the website</a>.
+      </p>
+    </section>
+
+    <!-- Shown when the signed-in user is not in a household yet. -->
+    <section id="household-screen" class="panel is-hidden" aria-labelledby="household-heading">
+      <div class="session-bar">
+        <p id="household-email" class="session-email"></p>
+        <button type="button" id="household-sign-out" class="text-button">Sign out</button>
+      </div>
+      <h2 id="household-heading">Set up your household</h2>
+      <p class="panel-copy">
+        This account is not in a household yet. Create one, or join with a partner's code, on the website.
+      </p>
+      <p class="panel-copy">
+        <a class="site-link" href="https://todo-app-blush-three-89.vercel.app" target="_blank" rel="noopener noreferrer">Open the website</a>
+      </p>
+    </section>
+
+    <!-- Open todos for the signed-in household. -->
+    <section id="app-screen" class="is-hidden">
+      <div class="session-bar">
+        <div>
+          <p id="session-email" class="session-email"></p>
+          <p id="household-label" class="household-label"></p>
+        </div>
+        <button type="button" id="sign-out-button" class="text-button">Sign out</button>
+      </div>
+
+      <!-- Enter in either field submits this form, same as the website. -->
+      <form id="todo-form" class="todo-form">
+        <label class="visually-hidden" for="todo-input">New todo</label>
+        <input
+          id="todo-input"
+          name="todo"
+          type="text"
+          maxlength="200"
+          placeholder="What needs doing?"
+          autocomplete="off"
+          required
+        />
+        <div class="due-row">
+          <label for="due-date-input">
+            Due date
+            <span class="optional">(optional)</span>
+          </label>
+          <input id="due-date-input" name="due" type="date" />
+          <button type="submit">Add</button>
+        </div>
+      </form>
+
+      <section class="list-panel" aria-label="Open todos">
+        <p id="empty-state" class="empty-state">Nothing open. Add a task above.</p>
+        <ul id="todo-list" class="todo-list is-hidden"></ul>
+        <footer id="todo-footer" class="todo-footer is-hidden">
+          <p id="remaining-count" class="remaining-count">0 items left</p>
+        </footer>
+      </section>
+    </section>
+
+    <p class="popup-footer">
+      <a id="open-site-link" href="https://todo-app-blush-three-89.vercel.app" target="_blank" rel="noopener noreferrer">Open the full website</a>
+    </p>
+
+    <script src="vendor/supabase.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>
