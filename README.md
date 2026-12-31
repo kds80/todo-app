@@ -2,7 +2,9 @@
 
 A shared household todo list for two people. It is built with plain HTML, CSS, and JavaScript, plus one Vercel serverless function. There is no frontend build step.
 
-The live site is hosted on Vercel. Todos live in Supabase, so both partners see the same list.
+The live site is [https://todo-app-blush-three-89.vercel.app](https://todo-app-blush-three-89.vercel.app). Todos live in Supabase, so both partners see the same list.
+
+A Chrome extension in the `extension/` folder can sign in, add a todo, and check items off from the toolbar. See [extension/README.md](extension/README.md) for install steps.
 
 ## What it does
 
@@ -76,10 +78,12 @@ Each person can belong to only one household.
 
 In the Supabase dashboard, open **Authentication → URL Configuration**.
 
-- **Site URL:** `https://todo-app-ksardesai-gmailcoms-projects.vercel.app`
+- **Site URL:** `https://todo-app-blush-three-89.vercel.app`
 - **Redirect URLs:**
-  - `https://todo-app-ksardesai-gmailcoms-projects.vercel.app`
-  - `https://todo-app-ksardesai-gmailcoms-projects.vercel.app/**`
+  - `https://todo-app-blush-three-89.vercel.app`
+  - `https://todo-app-blush-three-89.vercel.app/**`
+
+The `todo-app-ksardesai-gmailcoms-projects.vercel.app` alias is behind Vercel login, so household members should use the public URL above.
 
 If you also want email links to work on Vercel preview deployments, add:
 
@@ -134,6 +138,7 @@ To run the function locally, use the Vercel CLI (`vercel dev`) and provide `GEMI
 | `styles.css` | How the page looks, including the layout on a narrow screen. |
 | `app.js` | How the page behaves: auth, household, todos, due dates, categories, and live updates. |
 | `api/categorize.js` | The Vercel function that checks the caller and asks Gemini for a category. |
+| `extension/` | Chrome extension for the same household list. Install steps are in `extension/README.md`. |
 | `README.md` | This guide. |
 
 ## Old local lists
