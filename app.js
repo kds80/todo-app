@@ -214,6 +214,7 @@ const filterButtons = document.querySelectorAll("[data-filter]");
 form.addEventListener("submit", onAddTodo);
 list.addEventListener("change", onToggleTodo);
 list.addEventListener("change", onDueDateChange);
+list.addEventListener("change", onCategoryChange);
 // focusout bubbles, unlike blur, so the list can hear it.
 // It runs when the user leaves a row's date field.
 list.addEventListener("focusout", onDueDateBlur);
@@ -365,6 +366,31 @@ function paintDueAppearance(dueInput) {
   if (!todo.dueDate && clearButton) {
     clearButton.remove();
   }
+}
+
+function onCategoryChange(event) {
+  const select = event.target.closest("[data-action='set-category']");
+  if (!select) {
+    return;
+  }
+
+  const id = select.closest("[data-id]").dataset.id;
+  const todo = findTodo(id);
+  if (!todo) {
+    return;
+  }
+
+  const next = normalizeCategory(select.value);
+  if (!next) {
+    return;
+  }
+
+  // A manual choice sticks. Later loads keep this category
+  // instead of guessing again from the text.
+  todo.category = next;
+  todo.categoryManual = true;
+  saveTodos();
+  render();
 }
 
 function onClearDueDate(event) {
@@ -672,14 +698,22 @@ function renderTodo(todo) {
   const body = document.createElement("div");
   body.className = "todo-body";
 
+  const heading = document.createElement("div");
+  heading.className = "todo-heading";
+
   const text = document.createElement("span");
   text.className = "todo-text";
   text.textContent = todo.text;
-  body.appendChild(text);
+  heading.appendChild(text);
+  heading.appendChild(renderCategoryLabel(todo));
+  body.appendChild(heading);
 
   if (todo.dueDate) {
     body.appendChild(renderDueSummary(todo, status));
   }
+
+  // The dropdown is how a category is changed after the todo exists.
+  body.appendChild(renderCategoryEditor(todo));
 
   // The date field on the row is how a date is changed after the todo exists.
   body.appendChild(renderDueEditor(todo));
@@ -695,6 +729,51 @@ function renderTodo(todo) {
   item.appendChild(body);
   item.appendChild(removeButton);
   return item;
+}
+
+// A small colored name next to the todo text. The name is written out,
+// so the category is still clear if the color is hard to see.
+function renderCategoryLabel(todo) {
+  const label = document.createElement("span");
+  label.className = "category-label category-" + categoryClass(todo.category);
+  label.textContent = todo.category;
+  return label;
+}
+
+function categoryClass(name) {
+  return String(name)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-");
+}
+
+// A dropdown under the task. Changing it saves the new category
+// and marks the choice as manual, so it is not overwritten later.
+function renderCategoryEditor(todo) {
+  const editor = document.createElement("div");
+  editor.className = "category-editor";
+
+  const label = document.createElement("label");
+  label.className = "category-editor-label";
+
+  const labelText = document.createElement("span");
+  labelText.textContent = "Category";
+
+  const select = document.createElement("select");
+  select.dataset.action = "set-category";
+  select.setAttribute("aria-label", "Category for " + todo.text);
+
+  allCategories().forEach(function (name) {
+    const option = document.createElement("option");
+    option.value = name;
+    option.textContent = name;
+    option.selected = name === todo.category;
+    select.appendChild(option);
+  });
+
+  label.appendChild(labelText);
+  label.appendChild(select);
+  editor.appendChild(label);
+  return editor;
 }
 
 // The friendly line under the todo text, plus an Overdue or Due today label.
