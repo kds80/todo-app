@@ -1,8 +1,9 @@
 <!DOCTYPE html>
 <!--
   Todos
-  A single page you can open by double-clicking this file.
+  A shared household list. Sign in, then create or join a household.
   styles.css controls the look. app.js controls the behavior.
+  supabase-js is loaded from a pinned CDN file, then app.js uses it.
 -->
 <html lang="en">
   <head>
@@ -14,78 +15,222 @@
   <body>
     <main class="app">
       <header class="app-header">
-        <p class="eyebrow">Today</p>
+        <p class="eyebrow">Household</p>
         <h1>Todos</h1>
-        <p class="lede">A short list that stays in this browser.</p>
+        <p class="lede" id="page-lede">A shared list for the two of you.</p>
       </header>
 
+      <!-- Status line for sign-in, household, and save errors. -->
+      <p id="status-banner" class="status-banner is-hidden" role="status"></p>
+
       <!--
-        Submitting this form adds a todo.
-        Pressing Enter inside the input submits it, same as clicking Add.
+        Shown when nobody is signed in.
+        Email confirmation is required, so a new account may not get a session yet.
       -->
-      <form id="todo-form" class="todo-form">
-        <label class="visually-hidden" for="todo-input">New todo</label>
-        <input
-          id="todo-input"
-          name="todo"
-          type="text"
-          maxlength="200"
-          placeholder="What needs doing?"
-          autocomplete="off"
-          required
-        />
-        <!--
-          Optional due date. The browser draws the calendar for type="date".
-          Leaving it blank is allowed: not every task has a deadline.
-          The value is either "" or a date like "2026-11-21".
-        -->
-        <div class="due-field">
-          <label for="due-date-input">
-            Due date
-            <span class="optional">(optional)</span>
-          </label>
-          <input id="due-date-input" name="due" type="date" />
-        </div>
-        <button type="submit">Add</button>
-      </form>
+      <section id="auth-screen" class="panel is-hidden" aria-labelledby="auth-heading">
+        <h2 id="auth-heading">Sign in</h2>
+        <p class="panel-copy" id="auth-copy">Use the email and password for this household list.</p>
 
-      <section class="list-panel" aria-label="Todo list">
-        <!--
-          Category filter. It works together with All / Active / Completed.
-          "All categories" also groups the list under each category name.
-          app.js fills in the category names from the keyword rules.
-        -->
-        <div class="category-toolbar">
-          <label for="category-filter">Category</label>
-          <select id="category-filter">
-            <option value="all">All categories</option>
-          </select>
+        <div class="auth-tabs" role="tablist" aria-label="Account actions">
+          <button type="button" class="auth-tab" data-auth-mode="signin" aria-pressed="true">Sign in</button>
+          <button type="button" class="auth-tab" data-auth-mode="signup" aria-pressed="false">Create account</button>
         </div>
 
-        <!-- Shown when the current filter has nothing to display. -->
-        <p id="empty-state" class="empty-state">Nothing here yet. Add a task above.</p>
+        <form id="auth-form" class="stack-form">
+          <label for="auth-email">Email</label>
+          <input id="auth-email" name="email" type="email" autocomplete="username" required />
 
-        <!-- app.js puts one <li> here for each visible todo. -->
-        <ul id="todo-list" class="todo-list is-hidden"></ul>
+          <label for="auth-password">Password</label>
+          <input
+            id="auth-password"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            minlength="6"
+            required
+          />
+
+          <button type="submit" id="auth-submit">Sign in</button>
+        </form>
+
+        <div class="auth-extras">
+          <button type="button" id="magic-link-button" class="text-button">Email me a sign-in link</button>
+          <button type="button" id="reset-password-button" class="text-button">Forgot password?</button>
+        </div>
+      </section>
+
+      <!-- Shown after the user opens a password-reset email. -->
+      <section id="recovery-screen" class="panel is-hidden" aria-labelledby="recovery-heading">
+        <h2 id="recovery-heading">Choose a new password</h2>
+        <p class="panel-copy">You opened a reset link. Save a new password to finish signing in.</p>
+        <form id="recovery-form" class="stack-form">
+          <label for="recovery-password">New password</label>
+          <input
+            id="recovery-password"
+            name="password"
+            type="password"
+            autocomplete="new-password"
+            minlength="6"
+            required
+          />
+          <button type="submit">Save password</button>
+        </form>
+      </section>
+
+      <!--
+        Shown when the signed-in user is not in a household yet.
+        The app does not create a household automatically.
+      -->
+      <section id="household-screen" class="panel is-hidden" aria-labelledby="household-heading">
+        <div class="session-bar">
+          <p id="household-email" class="session-email"></p>
+          <button type="button" id="household-sign-out" class="text-button">Sign out</button>
+        </div>
+        <h2 id="household-heading">Set up your household</h2>
+        <p class="panel-copy">Create a household, or join one with a code from your partner.</p>
+
+        <form id="create-household-form" class="stack-form">
+          <label for="household-name">Household name</label>
+          <input
+            id="household-name"
+            name="name"
+            type="text"
+            maxlength="100"
+            value="Our household"
+            required
+          />
+          <button type="submit">Create household</button>
+        </form>
+
+        <p class="or-line">or</p>
+
+        <form id="join-household-form" class="stack-form">
+          <label for="invite-code-input">Invite code</label>
+          <input
+            id="invite-code-input"
+            name="code"
+            type="text"
+            maxlength="20"
+            placeholder="XXXX-XXXX-XXXX"
+            autocomplete="off"
+            spellcheck="false"
+            required
+          />
+          <button type="submit">Join household</button>
+        </form>
+      </section>
+
+      <!-- The shared list. Hidden until the user is signed in and in a household. -->
+      <section id="app-screen" class="is-hidden">
+        <div class="session-bar">
+          <div>
+            <p id="session-email" class="session-email"></p>
+            <p id="household-label" class="household-label"></p>
+          </div>
+          <div class="session-actions">
+            <button type="button" id="invite-partner-button" class="secondary-button is-hidden">
+              Invite partner
+            </button>
+            <button type="button" id="sign-out-button" class="text-button">Sign out</button>
+          </div>
+        </div>
+
+        <!-- Owner-only invite panel. The code is shown once and cannot be fetched later. -->
+        <div id="invite-panel" class="panel invite-panel is-hidden">
+          <h2>Invite your partner</h2>
+          <p class="panel-copy">
+            This code works once and expires in 7 days. A new code replaces the previous one.
+            Copy it now — it cannot be shown again later.
+          </p>
+          <p id="invite-code-display" class="invite-code"></p>
+          <p id="invite-expiry" class="panel-copy"></p>
+          <div class="invite-actions">
+            <button type="button" id="copy-invite-button" class="secondary-button">Copy code</button>
+            <button type="button" id="new-invite-button" class="secondary-button">New code</button>
+            <button type="button" id="revoke-invite-button" class="text-button">Revoke invites</button>
+            <button type="button" id="close-invite-button" class="text-button">Close</button>
+          </div>
+        </div>
+
+        <!-- Offered once if this browser still has the old local-only list. -->
+        <div id="import-banner" class="import-banner is-hidden">
+          <p id="import-copy">This browser has todos from the old local list.</p>
+          <div class="invite-actions">
+            <button type="button" id="import-button" class="secondary-button">Import into household</button>
+            <button type="button" id="skip-import-button" class="text-button">Not now</button>
+          </div>
+        </div>
 
         <!--
-          Hidden until there is at least one todo.
-          The class is-hidden is toggled from app.js.
+          Submitting this form adds a todo.
+          Pressing Enter inside the input submits it, same as clicking Add.
         -->
-        <footer id="todo-footer" class="todo-footer is-hidden">
-          <p id="remaining-count" class="remaining-count">0 items left</p>
+        <form id="todo-form" class="todo-form">
+          <label class="visually-hidden" for="todo-input">New todo</label>
+          <input
+            id="todo-input"
+            name="todo"
+            type="text"
+            maxlength="200"
+            placeholder="What needs doing?"
+            autocomplete="off"
+            required
+          />
+          <!--
+            Optional due date. The browser draws the calendar for type="date".
+            Leaving it blank is allowed: not every task has a deadline.
+            The value is either "" or a date like "2026-11-21".
+          -->
+          <div class="due-field">
+            <label for="due-date-input">
+              Due date
+              <span class="optional">(optional)</span>
+            </label>
+            <input id="due-date-input" name="due" type="date" />
+          </div>
+          <button type="submit">Add</button>
+        </form>
 
-          <div class="filters" role="group" aria-label="Filter todos">
-            <button type="button" data-filter="all" aria-pressed="true">All</button>
-            <button type="button" data-filter="active" aria-pressed="false">Active</button>
-            <button type="button" data-filter="completed" aria-pressed="false">Completed</button>
+        <section class="list-panel" aria-label="Todo list">
+          <!--
+            Category filter. It works together with All / Active / Completed.
+            "All categories" also groups the list under each category name.
+            app.js fills in the category names from the keyword rules.
+          -->
+          <div class="category-toolbar">
+            <label for="category-filter">Category</label>
+            <select id="category-filter">
+              <option value="all">All categories</option>
+            </select>
           </div>
 
-          <button type="button" id="clear-completed">Clear completed</button>
-        </footer>
+          <!-- Shown when the current filter has nothing to display. -->
+          <p id="empty-state" class="empty-state">Nothing here yet. Add a task above.</p>
+
+          <!-- app.js puts one <li> here for each visible todo. -->
+          <ul id="todo-list" class="todo-list is-hidden"></ul>
+
+          <!--
+            Hidden until there is at least one todo.
+            The class is-hidden is toggled from app.js.
+          -->
+          <footer id="todo-footer" class="todo-footer is-hidden">
+            <p id="remaining-count" class="remaining-count">0 items left</p>
+
+            <div class="filters" role="group" aria-label="Filter todos">
+              <button type="button" data-filter="all" aria-pressed="true">All</button>
+              <button type="button" data-filter="active" aria-pressed="false">Active</button>
+              <button type="button" data-filter="completed" aria-pressed="false">Completed</button>
+            </div>
+
+            <button type="button" id="clear-completed">Clear completed</button>
+          </footer>
+        </section>
       </section>
     </main>
 
+    <!-- Pinned supabase-js build. app.js expects window.supabase.createClient. -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/dist/umd/supabase.min.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

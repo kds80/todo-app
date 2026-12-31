@@ -1,29 +1,31 @@
 /*
   app.js
-  Behavior for the todo page.
+  Behavior for the shared household todo page.
 
   This file is plain JavaScript. The browser runs it because
   index.html ends with <script src="app.js"></script>.
   There is no build step and no framework.
 
-  A todo is a plain object:
+  Signed-in members of a household share one list in Supabase.
+  A todo on the page is a plain object:
     {
       id: "…",
       text: "Buy milk",
       completed: false,
       dueDate: "2026-11-21",   // or null when there is no due date
       category: "Shopping",
-      categoryManual: false    // true after the user picks a category
+      categoryManual: false    // true after someone picks a category
     }
 
   dueDate uses the same text an <input type="date"> gives us: "YYYY-MM-DD".
-  Todos saved before due dates existed have no dueDate field. Those still load.
-  Todos saved before categories existed have no category field. Those are
-  categorized from their text when the list loads.
 */
 
-// Saved under this name in the browser's localStorage.
-// localStorage keeps the list after a refresh, but only in this browser.
+// Public project URL and publishable key. The publishable key is meant
+// for browser code. Row Level Security still decides who can read or write.
+const SUPABASE_URL = "https://uglyzccdwnuyvsqeiith.supabase.co";
+const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_d2GbZfLm0VCPEdy42LBxsA_6P0Pk8qN";
+
+// Old local-only lists were saved under this name.
 const STORAGE_KEY = "todos-v1";
 
 // Used when no keyword matches. Also the choice shown for a todo
@@ -45,6 +47,10 @@ const FALLBACK_CATEGORY = "Other";
   If two categories both match, the one with more matching keywords
   wins. A remaining tie goes to the longer keyword, so "buy medicine"
   lands in Health ("medicine") rather than Shopping ("buy").
+
+  These rules run immediately when a todo is added. Gemini then
+  looks at the same text in the background and may replace the guess,
+  unless someone already picked a category by hand.
 */
 const CATEGORY_RULES = [
   {
@@ -190,7 +196,14 @@ const CATEGORY_RULES = [
   },
 ];
 
-// The list we draw on the page. Filled from localStorage on startup.
+// Where Supabase should send people after email confirmation, magic link,
+// or password reset. origin + pathname keeps preview URLs working too.
+const appUrl = window.location.origin + window.location.pathname;
+
+// Filled in startApp, after the CDN script has loaded.
+let supabaseClient = null;
+
+// The list we draw on the page. Filled from Supabase after sign-in.
 let todos = [];
 
 // Which filter button is selected: "all", "active", or "completed".
@@ -199,11 +212,66 @@ let currentFilter = "all";
 // Which category is selected in the dropdown: "all", or a category name.
 let currentCategory = "all";
 
+// "signin" or "signup" on the account screen.
+let authMode = "signin";
+
+let currentSession = null;
+let householdId = null;
+let householdName = "";
+let householdRole = "";
+let realtimeChannel = null;
+let reloadTimer = null;
+let recoveryMode = false;
+let importDismissed = false;
+
 // While a date is being typed, several changes arrive close together
 // (month, then day, then year). This timer waits so we paint the finished date.
 let dueDatePaintTimer = null;
+// Saving the date to the server also waits, so we do not send every keystroke.
+let dueDateSaveTimer = null;
 
-// Elements from index.html. querySelector finds them by id.
+const statusBanner = document.querySelector("#status-banner");
+const authScreen = document.querySelector("#auth-screen");
+const recoveryScreen = document.querySelector("#recovery-screen");
+const householdScreen = document.querySelector("#household-screen");
+const appScreen = document.querySelector("#app-screen");
+const pageLede = document.querySelector("#page-lede");
+
+const authHeading = document.querySelector("#auth-heading");
+const authCopy = document.querySelector("#auth-copy");
+const authForm = document.querySelector("#auth-form");
+const authEmail = document.querySelector("#auth-email");
+const authPassword = document.querySelector("#auth-password");
+const authSubmit = document.querySelector("#auth-submit");
+const authTabs = document.querySelectorAll("[data-auth-mode]");
+const magicLinkButton = document.querySelector("#magic-link-button");
+const resetPasswordButton = document.querySelector("#reset-password-button");
+const recoveryForm = document.querySelector("#recovery-form");
+const recoveryPassword = document.querySelector("#recovery-password");
+
+const householdEmail = document.querySelector("#household-email");
+const householdSignOut = document.querySelector("#household-sign-out");
+const createHouseholdForm = document.querySelector("#create-household-form");
+const householdNameInput = document.querySelector("#household-name");
+const joinHouseholdForm = document.querySelector("#join-household-form");
+const inviteCodeInput = document.querySelector("#invite-code-input");
+
+const sessionEmail = document.querySelector("#session-email");
+const householdLabel = document.querySelector("#household-label");
+const invitePartnerButton = document.querySelector("#invite-partner-button");
+const signOutButton = document.querySelector("#sign-out-button");
+const invitePanel = document.querySelector("#invite-panel");
+const inviteCodeDisplay = document.querySelector("#invite-code-display");
+const inviteExpiry = document.querySelector("#invite-expiry");
+const copyInviteButton = document.querySelector("#copy-invite-button");
+const newInviteButton = document.querySelector("#new-invite-button");
+const revokeInviteButton = document.querySelector("#revoke-invite-button");
+const closeInviteButton = document.querySelector("#close-invite-button");
+const importBanner = document.querySelector("#import-banner");
+const importCopy = document.querySelector("#import-copy");
+const importButton = document.querySelector("#import-button");
+const skipImportButton = document.querySelector("#skip-import-button");
+
 const form = document.querySelector("#todo-form");
 const input = document.querySelector("#todo-input");
 const dueDateInput = document.querySelector("#due-date-input");
@@ -215,12 +283,31 @@ const clearCompletedButton = document.querySelector("#clear-completed");
 const filterButtons = document.querySelectorAll("[data-filter]");
 const categoryFilter = document.querySelector("#category-filter");
 
+authForm.addEventListener("submit", onAuthSubmit);
+authTabs.forEach(function (button) {
+  button.addEventListener("click", onAuthTabClick);
+});
+magicLinkButton.addEventListener("click", onMagicLink);
+resetPasswordButton.addEventListener("click", onResetPassword);
+recoveryForm.addEventListener("submit", onSaveNewPassword);
+householdSignOut.addEventListener("click", onSignOut);
+createHouseholdForm.addEventListener("submit", onCreateHousehold);
+joinHouseholdForm.addEventListener("submit", onJoinHousehold);
+signOutButton.addEventListener("click", onSignOut);
+invitePartnerButton.addEventListener("click", onInvitePartner);
+copyInviteButton.addEventListener("click", onCopyInvite);
+newInviteButton.addEventListener("click", onInvitePartner);
+revokeInviteButton.addEventListener("click", onRevokeInvites);
+closeInviteButton.addEventListener("click", function () {
+  invitePanel.classList.add("is-hidden");
+});
+importButton.addEventListener("click", onImportLocalTodos);
+skipImportButton.addEventListener("click", onSkipImport);
+
 form.addEventListener("submit", onAddTodo);
 list.addEventListener("change", onToggleTodo);
 list.addEventListener("change", onDueDateChange);
 list.addEventListener("change", onCategoryChange);
-// focusout bubbles, unlike blur, so the list can hear it.
-// It runs when the user leaves a row's date field.
 list.addEventListener("focusout", onDueDateBlur);
 list.addEventListener("click", onDeleteTodo);
 list.addEventListener("click", onClearDueDate);
@@ -230,43 +317,618 @@ filterButtons.forEach(function (button) {
 });
 categoryFilter.addEventListener("change", onCategoryFilterChange);
 
-// Fill the category dropdown from the same list the rules use,
-// so a new category in CATEGORY_RULES shows up here too.
 fillCategoryFilter();
+startApp();
 
-// Read any saved list, then draw it. A refresh comes back through here.
-// `function loadTodos` is declared further down. Function declarations can be
-// called from above the line where they are written.
-loadTodos();
-render();
-
-function onAddTodo(event) {
-  // A form submit reloads the page by default. We stay on this page instead.
-  event.preventDefault();
-
-  const text = input.value.trim();
-  if (text === "") {
+async function startApp() {
+  if (!window.supabase || typeof window.supabase.createClient !== "function") {
+    showStatus("Could not load the sign-in library. Refresh the page.", true);
+    showScreen("auth");
     return;
   }
 
-  // "" means the user left the date blank. Store that as null.
-  todos.push({
-    id: createId(),
-    text: text,
-    completed: false,
-    dueDate: normalizeDueDate(dueDateInput.value),
-    // Guess a category from the words in the text. The user can change it later.
-    category: categorize(text),
-    categoryManual: false,
+  supabaseClient = window.supabase.createClient(
+    SUPABASE_URL,
+    SUPABASE_PUBLISHABLE_KEY
+  );
+
+  // Recovery links include type=recovery in the URL hash.
+  if (window.location.hash.indexOf("type=recovery") !== -1) {
+    recoveryMode = true;
+  }
+
+  // Auth callbacks must not call other Supabase methods directly.
+  // setTimeout moves that work to the next turn, which avoids a known deadlock.
+  supabaseClient.auth.onAuthStateChange(function (event, session) {
+    window.setTimeout(function () {
+      onAuthEvent(event, session);
+    }, 0);
   });
 
-  input.value = "";
-  dueDateInput.value = "";
-  saveTodos();
+  const { data, error } = await supabaseClient.auth.getSession();
+  if (error) {
+    showStatus(error.message, true);
+    showScreen("auth");
+    return;
+  }
+
+  await applySession(data.session);
+}
+
+async function onAuthEvent(event, session) {
+  if (event === "PASSWORD_RECOVERY") {
+    recoveryMode = true;
+    currentSession = session;
+    showScreen("recovery");
+    return;
+  }
+
+  if (event === "SIGNED_OUT") {
+    recoveryMode = false;
+    await applySession(null);
+    return;
+  }
+
+  if (event === "TOKEN_REFRESHED") {
+    currentSession = session;
+    return;
+  }
+
+  await applySession(session);
+}
+
+async function applySession(session) {
+  currentSession = session;
+
+  if (recoveryMode) {
+    showScreen("recovery");
+    return;
+  }
+
+  if (!session || !session.user) {
+    await leaveHousehold();
+    showScreen("auth");
+    pageLede.textContent = "A shared list for the two of you.";
+    return;
+  }
+
+  await loadHousehold();
+}
+
+async function loadHousehold() {
+  const user = currentSession.user;
+  const { data, error } = await supabaseClient
+    .from("household_members")
+    .select("household_id, role, households(id, name)")
+    .eq("user_id", user.id)
+    .maybeSingle();
+
+  if (error) {
+    showStatus(error.message, true);
+    showScreen("household");
+    householdEmail.textContent = user.email || "";
+    return;
+  }
+
+  if (!data) {
+    await leaveHousehold();
+    householdEmail.textContent = user.email || "";
+    showScreen("household");
+    pageLede.textContent = "Create a household, or join with a code.";
+    return;
+  }
+
+  householdId = data.household_id;
+  householdRole = data.role;
+  householdName =
+    data.households && data.households.name ? data.households.name : "Household";
+
+  sessionEmail.textContent = user.email || "";
+  householdLabel.textContent = householdName;
+  invitePartnerButton.classList.toggle("is-hidden", householdRole !== "owner");
+  pageLede.textContent = "Shared with everyone in this household.";
+  showScreen("app");
+  maybeShowImportBanner();
+  await reloadTodos();
+  subscribeToTodos();
+}
+
+async function leaveHousehold() {
+  todos = [];
+  householdId = null;
+  householdName = "";
+  householdRole = "";
+  invitePanel.classList.add("is-hidden");
+  importBanner.classList.add("is-hidden");
+  await unsubscribeFromTodos();
+}
+
+function showScreen(name) {
+  authScreen.classList.toggle("is-hidden", name !== "auth");
+  recoveryScreen.classList.toggle("is-hidden", name !== "recovery");
+  householdScreen.classList.toggle("is-hidden", name !== "household");
+  appScreen.classList.toggle("is-hidden", name !== "app");
+}
+
+function showStatus(message, isError) {
+  if (!message) {
+    statusBanner.textContent = "";
+    statusBanner.classList.add("is-hidden");
+    statusBanner.classList.remove("is-error");
+    return;
+  }
+  statusBanner.textContent = message;
+  statusBanner.classList.remove("is-hidden");
+  statusBanner.classList.toggle("is-error", isError === true);
+}
+
+function onAuthTabClick(event) {
+  authMode = event.currentTarget.dataset.authMode;
+  authTabs.forEach(function (button) {
+    const selected = button.dataset.authMode === authMode;
+    button.setAttribute("aria-pressed", selected ? "true" : "false");
+  });
+  authSubmit.textContent = authMode === "signup" ? "Create account" : "Sign in";
+  authHeading.textContent = authMode === "signup" ? "Create account" : "Sign in";
+  authCopy.textContent =
+    authMode === "signup"
+      ? "Create an account with email and password. You will need to confirm the email."
+      : "Use the email and password for this household list.";
+  authPassword.autocomplete =
+    authMode === "signup" ? "new-password" : "current-password";
+  showStatus("");
+}
+
+async function onAuthSubmit(event) {
+  event.preventDefault();
+  showStatus("");
+
+  const email = authEmail.value.trim();
+  const password = authPassword.value;
+  if (email === "" || password === "") {
+    return;
+  }
+
+  if (authMode === "signup") {
+    const { data, error } = await supabaseClient.auth.signUp({
+      email: email,
+      password: password,
+      options: { emailRedirectTo: appUrl },
+    });
+    if (error) {
+      showStatus(error.message, true);
+      return;
+    }
+    // Confirming email is required. A null session means the account exists
+    // but the person still has to open the email.
+    if (!data.session) {
+      showStatus("Check your email to confirm the account, then sign in.");
+      return;
+    }
+    return;
+  }
+
+  const { error } = await supabaseClient.auth.signInWithPassword({
+    email: email,
+    password: password,
+  });
+  if (error) {
+    showStatus(error.message, true);
+  }
+}
+
+async function onMagicLink() {
+  const email = authEmail.value.trim();
+  if (email === "") {
+    showStatus("Enter your email first.", true);
+    authEmail.focus();
+    return;
+  }
+
+  const { error } = await supabaseClient.auth.signInWithOtp({
+    email: email,
+    options: { emailRedirectTo: appUrl, shouldCreateUser: true },
+  });
+  if (error) {
+    showStatus(error.message, true);
+    return;
+  }
+  showStatus("Check your email for a sign-in link.");
+}
+
+async function onResetPassword() {
+  const email = authEmail.value.trim();
+  if (email === "") {
+    showStatus("Enter your email first.", true);
+    authEmail.focus();
+    return;
+  }
+
+  const { error } = await supabaseClient.auth.resetPasswordForEmail(email, {
+    redirectTo: appUrl,
+  });
+  if (error) {
+    showStatus(error.message, true);
+    return;
+  }
+  showStatus("Check your email for a password reset link.");
+}
+
+async function onSaveNewPassword(event) {
+  event.preventDefault();
+  const password = recoveryPassword.value;
+  if (password === "") {
+    return;
+  }
+
+  const { error } = await supabaseClient.auth.updateUser({ password: password });
+  if (error) {
+    showStatus(error.message, true);
+    return;
+  }
+
+  recoveryMode = false;
+  recoveryPassword.value = "";
+  showStatus("Password saved.");
+  const { data, error: sessionError } = await supabaseClient.auth.getSession();
+  if (sessionError) {
+    showStatus(sessionError.message, true);
+    return;
+  }
+  await applySession(data.session);
+}
+
+async function onSignOut() {
+  showStatus("");
+  const { error } = await supabaseClient.auth.signOut();
+  if (error) {
+    showStatus(error.message, true);
+  }
+}
+
+async function onCreateHousehold(event) {
+  event.preventDefault();
+  const name = householdNameInput.value.trim();
+  if (name === "") {
+    return;
+  }
+
+  const { data, error } = await supabaseClient.rpc("create_household", {
+    p_name: name,
+  });
+  if (error) {
+    showStatus(error.message, true);
+    return;
+  }
+  if (!data) {
+    showStatus("Could not create the household.", true);
+    return;
+  }
+
+  showStatus("");
+  await loadHousehold();
+}
+
+async function onJoinHousehold(event) {
+  event.preventDefault();
+  const code = inviteCodeInput.value.trim();
+  if (code === "") {
+    return;
+  }
+
+  const { data, error } = await supabaseClient.rpc("join_household", {
+    p_invite_code: code,
+  });
+  if (error) {
+    showStatus(error.message, true);
+    return;
+  }
+  if (!data) {
+    showStatus("Could not join that household.", true);
+    return;
+  }
+
+  inviteCodeInput.value = "";
+  showStatus("");
+  await loadHousehold();
+}
+
+async function onInvitePartner() {
+  if (!householdId || householdRole !== "owner") {
+    return;
+  }
+
+  const { data, error } = await supabaseClient.rpc("create_household_invite", {
+    p_household_id: householdId,
+  });
+  if (error) {
+    showStatus(error.message, true);
+    return;
+  }
+
+  const invite = Array.isArray(data) ? data[0] : data;
+  if (!invite || !invite.invite_code) {
+    showStatus("Could not create an invite code.", true);
+    return;
+  }
+
+  inviteCodeDisplay.textContent = invite.invite_code;
+  inviteExpiry.textContent = invite.expires_at
+    ? "Expires " + new Date(invite.expires_at).toLocaleString()
+    : "";
+  invitePanel.classList.remove("is-hidden");
+  showStatus("Copy the code now. It cannot be shown again later.");
+}
+
+async function onCopyInvite() {
+  const code = inviteCodeDisplay.textContent;
+  if (!code) {
+    return;
+  }
+
+  try {
+    await navigator.clipboard.writeText(code);
+    showStatus("Invite code copied.");
+  } catch (error) {
+    showStatus("Could not copy automatically. Select the code and copy it.", true);
+  }
+}
+
+async function onRevokeInvites() {
+  if (!householdId || householdRole !== "owner") {
+    return;
+  }
+
+  const { error } = await supabaseClient.rpc("revoke_household_invites", {
+    p_household_id: householdId,
+  });
+  if (error) {
+    showStatus(error.message, true);
+    return;
+  }
+
+  inviteCodeDisplay.textContent = "";
+  inviteExpiry.textContent = "";
+  invitePanel.classList.add("is-hidden");
+  showStatus("Open invites were revoked.");
+}
+
+function readLocalTodos() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      return [];
+    }
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter(isValidLocalTodo).map(withSavedFields);
+  } catch (error) {
+    console.warn("Could not read the old local list.", error);
+    return [];
+  }
+}
+
+function maybeShowImportBanner() {
+  if (importDismissed) {
+    importBanner.classList.add("is-hidden");
+    return;
+  }
+  const localTodos = readLocalTodos();
+  if (localTodos.length === 0) {
+    importBanner.classList.add("is-hidden");
+    return;
+  }
+  importCopy.textContent =
+    localTodos.length === 1
+      ? "This browser has 1 todo from the old local list."
+      : "This browser has " + localTodos.length + " todos from the old local list.";
+  importBanner.classList.remove("is-hidden");
+}
+
+function onSkipImport() {
+  importDismissed = true;
+  importBanner.classList.add("is-hidden");
+}
+
+async function onImportLocalTodos() {
+  const localTodos = readLocalTodos();
+  if (!householdId || localTodos.length === 0) {
+    importBanner.classList.add("is-hidden");
+    return;
+  }
+
+  const rows = localTodos.map(function (item) {
+    return {
+      household_id: householdId,
+      text: item.text,
+      completed: item.completed,
+      due_date: item.dueDate,
+      category: item.category,
+      category_manual: item.categoryManual === true,
+    };
+  });
+
+  const { error } = await supabaseClient.from("todos").insert(rows);
+  if (error) {
+    showStatus(error.message, true);
+    return;
+  }
+
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch (error) {
+    console.warn("Imported the list, but could not clear the old local copy.", error);
+  }
+
+  importBanner.classList.add("is-hidden");
+  showStatus("Imported the old local list into this household.");
+  await reloadTodos();
+}
+
+function subscribeToTodos() {
+  unsubscribeFromTodos();
+  if (!householdId) {
+    return;
+  }
+
+  // Stay unfiltered. Delete events only carry the row id, so a household
+  // filter would miss them. Reloading the list is enough for two people.
+  realtimeChannel = supabaseClient
+    .channel("todos-" + householdId)
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "todos" },
+      function () {
+        reloadTodosDebounced();
+      }
+    )
+    .subscribe(function (status) {
+      if (status === "SUBSCRIBED") {
+        reloadTodos();
+      }
+    });
+}
+
+async function unsubscribeFromTodos() {
+  if (!realtimeChannel) {
+    return;
+  }
+  const channel = realtimeChannel;
+  realtimeChannel = null;
+  const { error } = await supabaseClient.removeChannel(channel);
+  if (error) {
+    console.warn("Could not close the live todo channel.", error);
+  }
+}
+
+function reloadTodosDebounced() {
+  window.clearTimeout(reloadTimer);
+  reloadTimer = window.setTimeout(function () {
+    reloadTimer = null;
+    reloadTodos();
+  }, 200);
+}
+
+async function reloadTodos() {
+  if (!householdId) {
+    return;
+  }
+
+  // Rebuilding the list while a date is being typed would drop keystrokes.
+  if (isEditingDueDate()) {
+    reloadTodosDebounced();
+    return;
+  }
+
+  const { data, error } = await supabaseClient
+    .from("todos")
+    .select("*")
+    .eq("household_id", householdId)
+    .order("created_at");
+
+  if (error) {
+    showStatus(error.message, true);
+    return;
+  }
+
+  todos = (data || []).map(fromRow);
   render();
 }
 
-function onToggleTodo(event) {
+function fromRow(row) {
+  return {
+    id: row.id,
+    text: row.text,
+    completed: row.completed === true,
+    dueDate: normalizeDueDate(row.due_date),
+    category: normalizeCategory(row.category) || FALLBACK_CATEGORY,
+    categoryManual: row.category_manual === true,
+  };
+}
+
+async function onAddTodo(event) {
+  event.preventDefault();
+
+  const text = input.value.trim();
+  if (text === "" || !householdId) {
+    return;
+  }
+
+  const dueDate = normalizeDueDate(dueDateInput.value);
+  const category = categorize(text);
+
+  const { data, error } = await supabaseClient
+    .from("todos")
+    .insert({
+      household_id: householdId,
+      text: text,
+      completed: false,
+      due_date: dueDate,
+      category: category,
+      category_manual: false,
+    })
+    .select()
+    .single();
+
+  if (error) {
+    showStatus(error.message, true);
+    return;
+  }
+
+  input.value = "";
+  dueDateInput.value = "";
+  showStatus("");
+
+  if (data) {
+    todos.push(fromRow(data));
+    render();
+    refineCategoryInBackground(data.id, text);
+  } else {
+    await reloadTodos();
+  }
+}
+
+// Ask the server to run Gemini. If that fails, keep the keyword category.
+async function refineCategoryInBackground(todoId, text) {
+  if (!currentSession || !currentSession.access_token) {
+    return;
+  }
+
+  try {
+    const response = await fetch("/api/categorize", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + currentSession.access_token,
+      },
+      body: JSON.stringify({ text: text }),
+    });
+    if (!response.ok) {
+      return;
+    }
+
+    const payload = await response.json();
+    const next = normalizeCategory(payload && payload.category);
+    if (!next) {
+      return;
+    }
+
+    const todo = findTodo(todoId);
+    // A manual choice always wins, including one made while Gemini was thinking.
+    if (!todo || todo.categoryManual || todo.category === next) {
+      return;
+    }
+
+    await updateTodo(todoId, { category: next, category_manual: false });
+  } catch (error) {
+    // Opening the files without the Vercel function, or a network blip,
+    // should not undo the keyword guess.
+  }
+}
+
+async function onToggleTodo(event) {
   const checkbox = event.target.closest("[data-action='toggle']");
   if (!checkbox) {
     return;
@@ -278,10 +940,10 @@ function onToggleTodo(event) {
     return;
   }
 
-  // The checkbox has already flipped. Copy that into our list.
-  todo.completed = checkbox.checked;
-  saveTodos();
+  const completed = checkbox.checked;
+  todo.completed = completed;
   render();
+  await updateTodo(id, { completed: completed });
 }
 
 function onDueDateChange(event) {
@@ -290,8 +952,6 @@ function onDueDateChange(event) {
     return;
   }
 
-  // Save the date, but do not rebuild the row. Rebuilding would replace
-  // the field and drop the keystrokes that have not been typed yet.
   applyDueDate(dueInput);
   scheduleDueDatePaint(dueInput);
 }
@@ -303,8 +963,6 @@ function onDueDateBlur(event) {
   }
 
   applyDueDate(dueInput);
-  // The click that moved focus (Clear date, for example) has to run
-  // before this redraw. Otherwise the redraw removes that button first.
   window.setTimeout(render, 0);
 }
 
@@ -315,16 +973,22 @@ function applyDueDate(dueInput) {
     return;
   }
 
-  // Empty means the calendar field was cleared. A real date is "YYYY-MM-DD".
   todo.dueDate = normalizeDueDate(dueInput.value);
-  saveTodos();
+  scheduleDueDateSave(id, todo.dueDate);
+}
+
+function scheduleDueDateSave(id, dueDate) {
+  window.clearTimeout(dueDateSaveTimer);
+  dueDateSaveTimer = window.setTimeout(function () {
+    dueDateSaveTimer = null;
+    updateTodo(id, { due_date: dueDate });
+  }, 250);
 }
 
 function scheduleDueDatePaint(dueInput) {
   window.clearTimeout(dueDatePaintTimer);
   dueDatePaintTimer = window.setTimeout(function () {
     dueDatePaintTimer = null;
-    // Blur may already have rebuilt the row. The old field is then gone.
     if (!dueInput.isConnected) {
       return;
     }
@@ -332,8 +996,6 @@ function scheduleDueDatePaint(dueInput) {
   }, 200);
 }
 
-// Refresh the friendly date, the Overdue / Due today colors, and the
-// Clear date button without touching the date field the user is editing.
 function paintDueAppearance(dueInput) {
   const item = dueInput.closest(".todo");
   const todo = findTodo(item.dataset.id);
@@ -377,7 +1039,7 @@ function paintDueAppearance(dueInput) {
   }
 }
 
-function onCategoryChange(event) {
+async function onCategoryChange(event) {
   const select = event.target.closest("[data-action='set-category']");
   if (!select) {
     return;
@@ -394,15 +1056,13 @@ function onCategoryChange(event) {
     return;
   }
 
-  // A manual choice sticks. Later loads keep this category
-  // instead of guessing again from the text.
   todo.category = next;
   todo.categoryManual = true;
-  saveTodos();
   render();
+  await updateTodo(id, { category: next, category_manual: true });
 }
 
-function onClearDueDate(event) {
+async function onClearDueDate(event) {
   const button = event.target.closest("[data-action='clear-due']");
   if (!button) {
     return;
@@ -415,11 +1075,11 @@ function onClearDueDate(event) {
   }
 
   todo.dueDate = null;
-  saveTodos();
   render();
+  await updateTodo(id, { due_date: null });
 }
 
-function onDeleteTodo(event) {
+async function onDeleteTodo(event) {
   const button = event.target.closest("[data-action='delete']");
   if (!button) {
     return;
@@ -429,61 +1089,80 @@ function onDeleteTodo(event) {
   todos = todos.filter(function (item) {
     return item.id !== id;
   });
-  saveTodos();
   render();
+
+  const { error } = await supabaseClient
+    .from("todos")
+    .delete()
+    .eq("id", id)
+    .eq("household_id", householdId);
+
+  if (error) {
+    showStatus(error.message, true);
+    await reloadTodos();
+  }
 }
 
-function onClearCompleted() {
+async function onClearCompleted() {
+  const completedIds = todos
+    .filter(function (item) {
+      return item.completed === true;
+    })
+    .map(function (item) {
+      return item.id;
+    });
+
   todos = todos.filter(function (item) {
     return item.completed === false;
   });
-  saveTodos();
   render();
-}
 
-function loadTodos() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
+  for (let i = 0; i < completedIds.length; i++) {
+    const { error } = await supabaseClient
+      .from("todos")
+      .delete()
+      .eq("id", completedIds[i])
+      .eq("household_id", householdId);
+    if (error) {
+      showStatus(error.message, true);
+      await reloadTodos();
       return;
     }
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return;
-    }
-    // Ignore rows that are not the shape we save, so a bad edit cannot crash the page.
-    // Then fill in dueDate and category. Old rows may have neither, and that is valid.
-    todos = parsed.filter(isValidTodo).map(withSavedFields);
-  } catch (error) {
-    console.warn("Could not read saved todos. Starting with an empty list.", error);
-    todos = [];
   }
 }
 
-function saveTodos() {
-  // Store only the fields we use, not anything extra that might be on the object.
-  const toSave = todos.map(function (item) {
-    return {
-      id: item.id,
-      text: item.text,
-      completed: item.completed,
-      dueDate: item.dueDate,
-      category: item.category,
-      categoryManual: item.categoryManual === true,
-    };
-  });
+async function updateTodo(id, fields) {
+  const { data, error } = await supabaseClient
+    .from("todos")
+    .update(fields)
+    .eq("id", id)
+    .eq("household_id", householdId)
+    .select()
+    .single();
 
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
-  } catch (error) {
-    // Private browsing can refuse storage. The list still works until the tab closes.
-    console.warn("Could not save todos in this browser.", error);
+  if (error) {
+    showStatus(error.message, true);
+    await reloadTodos();
+    return;
+  }
+
+  if (data) {
+    const next = fromRow(data);
+    todos = todos.map(function (item) {
+      return item.id === id ? next : item;
+    });
+    if (!isEditingDueDate()) {
+      render();
+    }
   }
 }
 
-function isValidTodo(item) {
-  // dueDate and category are optional on purpose. A todo saved by an
-  // older version of this app has id, text, and completed, and nothing else.
+function isEditingDueDate() {
+  const active = document.activeElement;
+  return Boolean(active && active.closest && active.closest("[data-action='set-due']"));
+}
+
+function isValidLocalTodo(item) {
   return (
     item !== null &&
     typeof item === "object" &&
@@ -495,8 +1174,6 @@ function isValidTodo(item) {
 
 function withSavedFields(item) {
   const savedCategory = normalizeCategory(item.category);
-  // A saved category wins, including one the user picked by hand.
-  // A missing or unknown category is filled in from the todo text.
   const category = savedCategory || categorize(item.text);
 
   return {
@@ -509,7 +1186,6 @@ function withSavedFields(item) {
   };
 }
 
-// Keep a category only when it is one of the names this app knows.
 function normalizeCategory(value) {
   if (typeof value !== "string" || value === "") {
     return null;
@@ -531,7 +1207,6 @@ function allCategories() {
   return names;
 }
 
-// Pick a category from the todo text. Runs entirely in the browser.
 function categorize(text) {
   let bestName = FALLBACK_CATEGORY;
   let bestScore = 0;
@@ -562,24 +1237,17 @@ function categorize(text) {
   return bestName;
 }
 
-// True when the text contains this keyword as a whole word, ignoring case.
-// "email" matches "Email the team" and "emails", but not "voicemail".
 function matchesKeyword(text, keyword) {
   const escaped = escapeForRegExp(keyword);
-  // Phrases such as "pick up" already include their own spaces.
-  // Single words also accept a simple plural ending in s or es.
   const plural = keyword.indexOf(" ") === -1 && !/s$/i.test(keyword) ? "(?:s|es)?" : "";
   const pattern = new RegExp("\\b" + escaped + plural + "\\b", "i");
   return pattern.test(text);
 }
 
-// Turn a keyword into text that is safe to put inside a regular expression.
 function escapeForRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-// Keep a date only when it is a real calendar day in "YYYY-MM-DD" form.
-// Anything else (missing, blank, or not a real day) becomes null.
 function normalizeDueDate(value) {
   if (typeof value !== "string" || value === "") {
     return null;
@@ -590,9 +1258,6 @@ function normalizeDueDate(value) {
   return value;
 }
 
-// Turn "2026-11-21" into a local date at midnight.
-// new Date("2026-11-21") is midnight in UTC, which can fall on the
-// previous evening in the US, so we build the date from the parts instead.
 function parseIsoDate(value) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   if (!match) {
@@ -604,8 +1269,6 @@ function parseIsoDate(value) {
   const day = Number(match[3]);
   const date = new Date(year, month - 1, day);
 
-  // JavaScript rolls an impossible day forward (Feb 31 becomes March).
-  // If the parts changed, this was not a real calendar day.
   if (
     date.getFullYear() !== year ||
     date.getMonth() !== month - 1 ||
@@ -635,8 +1298,6 @@ function fillCategoryFilter() {
   });
 }
 
-// The footer count uses every todo. The list itself uses this filtered copy.
-// Status (All / Active / Completed) and category both apply.
 function visibleTodos() {
   return todos.filter(function (item) {
     if (currentFilter === "active" && item.completed) {
@@ -652,19 +1313,14 @@ function visibleTodos() {
   });
 }
 
-// Rebuild the list from the `todos` array. The page is a view of that array.
 function render() {
   const remaining = todos.filter(function (item) {
     return item.completed === false;
   }).length;
 
-  // Clear the old rows, then add one <li> per todo.
-  // User text is set with textContent later, never dropped into HTML.
   const visible = visibleTodos();
   list.innerHTML = "";
 
-  // "All categories" groups the visible todos under each category name.
-  // A single category shows a plain list, still filtered by All / Active / Completed.
   if (currentCategory === "all") {
     appendGroupedTodos(visible);
   } else {
@@ -677,7 +1333,6 @@ function render() {
   emptyState.textContent = emptyMessage();
   emptyState.classList.toggle("is-hidden", !isEmpty);
   list.classList.toggle("is-hidden", isEmpty);
-  // The footer stays available while any todo exists, even if a filter hides them.
   footer.classList.toggle("is-hidden", todos.length === 0);
 
   remainingCount.textContent = remainingLabel(remaining);
@@ -707,7 +1362,6 @@ function emptyMessage() {
   return "Nothing here yet. Add a task above.";
 }
 
-// Draw a heading, then the todos in that category. Empty categories are skipped.
 function appendGroupedTodos(visible) {
   allCategories().forEach(function (name) {
     const group = visible.filter(function (todo) {
@@ -732,8 +1386,6 @@ function renderCategoryHeading(name, count) {
 }
 
 function renderTodo(todo) {
-  // "overdue" and "today" are only for work that is still open.
-  // A completed todo keeps its date, but it is no longer flagged.
   const status = dueStatus(todo);
 
   const item = document.createElement("li");
@@ -772,10 +1424,7 @@ function renderTodo(todo) {
     body.appendChild(renderDueSummary(todo, status));
   }
 
-  // The dropdown is how a category is changed after the todo exists.
   body.appendChild(renderCategoryEditor(todo));
-
-  // The date field on the row is how a date is changed after the todo exists.
   body.appendChild(renderDueEditor(todo));
 
   const removeButton = document.createElement("button");
@@ -791,8 +1440,6 @@ function renderTodo(todo) {
   return item;
 }
 
-// A small colored name next to the todo text. The name is written out,
-// so the category is still clear if the color is hard to see.
 function renderCategoryLabel(todo) {
   const label = document.createElement("span");
   label.className = "category-label category-" + categoryClass(todo.category);
@@ -806,8 +1453,6 @@ function categoryClass(name) {
     .replace(/[^a-z0-9]+/g, "-");
 }
 
-// A dropdown under the task. Changing it saves the new category
-// and marks the choice as manual, so it is not overwritten later.
 function renderCategoryEditor(todo) {
   const editor = document.createElement("div");
   editor.className = "category-editor";
@@ -836,8 +1481,6 @@ function renderCategoryEditor(todo) {
   return editor;
 }
 
-// The friendly line under the todo text, plus an Overdue or Due today label.
-// The label is text, not color alone, so the status is still clear without color.
 function renderDueSummary(todo, status) {
   const line = document.createElement("p");
   line.className = "due-line";
@@ -857,9 +1500,6 @@ function renderDueSummary(todo, status) {
   return line;
 }
 
-// A small date field under the task. "Add date" when there is none yet,
-// "Change date" when there is. Clear date is a button because the
-// browser's own clear control on a date input is easy to miss.
 function renderDueEditor(todo) {
   const editor = document.createElement("div");
   editor.className = "due-editor";
@@ -893,9 +1533,6 @@ function renderDueEditor(todo) {
   return editor;
 }
 
-// "overdue" when the date is before today, "today" when it is today,
-// "upcoming" when it is later, and "none" when there is no date or the
-// todo is already completed.
 function dueStatus(todo) {
   if (!todo.dueDate || todo.completed) {
     return "none";
@@ -916,13 +1553,11 @@ function dueStatus(todo) {
   return "upcoming";
 }
 
-// Midnight this morning, in the browser's local timezone.
 function startOfToday() {
   const now = new Date();
   return new Date(now.getFullYear(), now.getMonth(), now.getDate());
 }
 
-// "2026-11-21" becomes something like "Sat, Nov 21, 2026".
 function formatDueDate(isoDate) {
   const date = parseIsoDate(isoDate);
   if (!date) {
@@ -950,12 +1585,4 @@ function remainingLabel(count) {
     return "1 item left";
   }
   return count + " items left";
-}
-
-function createId() {
-  // randomUUID is built into current browsers. The fallback covers older ones.
-  if (window.crypto && typeof window.crypto.randomUUID === "function") {
-    return window.crypto.randomUUID();
-  }
-  return String(Date.now());
 }
