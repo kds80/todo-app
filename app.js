@@ -11,16 +11,184 @@
       id: "…",
       text: "Buy milk",
       completed: false,
-      dueDate: "2026-11-21"   // or null when there is no due date
+      dueDate: "2026-11-21",   // or null when there is no due date
+      category: "Shopping",
+      categoryManual: false    // true after the user picks a category
     }
 
   dueDate uses the same text an <input type="date"> gives us: "YYYY-MM-DD".
   Todos saved before due dates existed have no dueDate field. Those still load.
+  Todos saved before categories existed have no category field. Those are
+  categorized from their text when the list loads.
 */
 
 // Saved under this name in the browser's localStorage.
 // localStorage keeps the list after a refresh, but only in this browser.
 const STORAGE_KEY = "todos-v1";
+
+// Used when no keyword matches. Also the choice shown for a todo
+// whose saved category is missing or not in the list below.
+const FALLBACK_CATEGORY = "Other";
+
+/*
+  Keyword rules for automatic categories.
+
+  This is the one place to edit when a category needs a new word.
+  Add the word to that category's keywords list. Matching is
+  case-insensitive and looks at whole words only, so "work" does
+  not match "homework".
+
+  A simple plural is accepted too: "email" also matches "emails",
+  and "tax" also matches "taxes". List irregular forms yourself
+  ("child" will not become "children" on its own).
+
+  If two categories both match, the one with more matching keywords
+  wins. A remaining tie goes to the longer keyword, so "buy medicine"
+  lands in Health ("medicine") rather than Shopping ("buy").
+*/
+const CATEGORY_RULES = [
+  {
+    name: "Work",
+    keywords: [
+      "work",
+      "office",
+      "meeting",
+      "email",
+      "project",
+      "deadline",
+      "client",
+      "boss",
+      "report",
+      "presentation",
+      "standup",
+      "interview",
+      "coworker",
+      "colleague",
+      "manager",
+      "resume",
+      "slides",
+      "sprint",
+    ],
+  },
+  {
+    name: "Personal",
+    keywords: [
+      "personal",
+      "birthday",
+      "friend",
+      "family",
+      "hobby",
+      "vacation",
+      "gift",
+      "party",
+      "movie",
+      "wedding",
+      "anniversary",
+      "haircut",
+    ],
+  },
+  {
+    name: "Shopping",
+    keywords: [
+      "buy",
+      "shop",
+      "shopping",
+      "grocery",
+      "groceries",
+      "milk",
+      "bread",
+      "store",
+      "mall",
+      "amazon",
+      "order",
+      "cart",
+      "purchase",
+      "supermarket",
+      "costco",
+    ],
+  },
+  {
+    name: "Health",
+    keywords: [
+      "health",
+      "doctor",
+      "dentist",
+      "gym",
+      "workout",
+      "work out",
+      "medicine",
+      "pharmacy",
+      "prescription",
+      "hospital",
+      "clinic",
+      "yoga",
+      "exercise",
+      "vitamin",
+      "therapy",
+      "checkup",
+      "appointment",
+    ],
+  },
+  {
+    name: "Home",
+    keywords: [
+      "home",
+      "clean",
+      "cleaning",
+      "laundry",
+      "dishes",
+      "vacuum",
+      "repair",
+      "plumber",
+      "kitchen",
+      "bathroom",
+      "garden",
+      "mow",
+      "trash",
+      "recycle",
+      "furniture",
+      "paint",
+    ],
+  },
+  {
+    name: "Finance",
+    keywords: [
+      "pay",
+      "bill",
+      "bank",
+      "tax",
+      "budget",
+      "rent",
+      "invoice",
+      "salary",
+      "money",
+      "credit",
+      "loan",
+      "insurance",
+      "invest",
+      "savings",
+      "expense",
+    ],
+  },
+  {
+    name: "Errands",
+    keywords: [
+      "errand",
+      "pickup",
+      "pick up",
+      "drop off",
+      "dropoff",
+      "post office",
+      "mail",
+      "package",
+      "return",
+      "dry cleaning",
+      "gas",
+      "fuel",
+      "dmv",
+    ],
+  },
+];
 
 // The list we draw on the page. Filled from localStorage on startup.
 let todos = [];
@@ -77,6 +245,9 @@ function onAddTodo(event) {
     text: text,
     completed: false,
     dueDate: normalizeDueDate(dueDateInput.value),
+    // Guess a category from the words in the text. The user can change it later.
+    category: categorize(text),
+    categoryManual: false,
   });
 
   input.value = "";
@@ -246,8 +417,8 @@ function loadTodos() {
       return;
     }
     // Ignore rows that are not the shape we save, so a bad edit cannot crash the page.
-    // Then fill in dueDate. Old rows have no date, and that is valid.
-    todos = parsed.filter(isValidTodo).map(withDueDate);
+    // Then fill in dueDate and category. Old rows may have neither, and that is valid.
+    todos = parsed.filter(isValidTodo).map(withSavedFields);
   } catch (error) {
     console.warn("Could not read saved todos. Starting with an empty list.", error);
     todos = [];
@@ -262,6 +433,8 @@ function saveTodos() {
       text: item.text,
       completed: item.completed,
       dueDate: item.dueDate,
+      category: item.category,
+      categoryManual: item.categoryManual === true,
     };
   });
 
@@ -274,8 +447,8 @@ function saveTodos() {
 }
 
 function isValidTodo(item) {
-  // dueDate is optional on purpose. A todo saved by an older version
-  // of this app has id, text, and completed, and nothing else.
+  // dueDate and category are optional on purpose. A todo saved by an
+  // older version of this app has id, text, and completed, and nothing else.
   return (
     item !== null &&
     typeof item === "object" &&
@@ -285,13 +458,89 @@ function isValidTodo(item) {
   );
 }
 
-function withDueDate(item) {
+function withSavedFields(item) {
+  const savedCategory = normalizeCategory(item.category);
+  // A saved category wins, including one the user picked by hand.
+  // A missing or unknown category is filled in from the todo text.
+  const category = savedCategory || categorize(item.text);
+
   return {
     id: item.id,
     text: item.text,
     completed: item.completed,
     dueDate: normalizeDueDate(item.dueDate),
+    category: category,
+    categoryManual: item.categoryManual === true && savedCategory !== null,
   };
+}
+
+// Keep a category only when it is one of the names this app knows.
+function normalizeCategory(value) {
+  if (typeof value !== "string" || value === "") {
+    return null;
+  }
+  const names = allCategories();
+  for (let i = 0; i < names.length; i++) {
+    if (names[i] === value) {
+      return value;
+    }
+  }
+  return null;
+}
+
+function allCategories() {
+  const names = CATEGORY_RULES.map(function (rule) {
+    return rule.name;
+  });
+  names.push(FALLBACK_CATEGORY);
+  return names;
+}
+
+// Pick a category from the todo text. Runs entirely in the browser.
+function categorize(text) {
+  let bestName = FALLBACK_CATEGORY;
+  let bestScore = 0;
+  let bestKeywordLength = 0;
+
+  CATEGORY_RULES.forEach(function (rule) {
+    let score = 0;
+    let longestMatch = 0;
+
+    rule.keywords.forEach(function (keyword) {
+      if (matchesKeyword(text, keyword)) {
+        score += 1;
+        if (keyword.length > longestMatch) {
+          longestMatch = keyword.length;
+        }
+      }
+    });
+
+    const betterScore = score > bestScore;
+    const longerTie = score === bestScore && score > 0 && longestMatch > bestKeywordLength;
+    if (betterScore || longerTie) {
+      bestName = rule.name;
+      bestScore = score;
+      bestKeywordLength = longestMatch;
+    }
+  });
+
+  return bestName;
+}
+
+// True when the text contains this keyword as a whole word, ignoring case.
+// "email" matches "Email the team" and "emails", but not "voicemail".
+function matchesKeyword(text, keyword) {
+  const escaped = escapeForRegExp(keyword);
+  // Phrases such as "pick up" already include their own spaces.
+  // Single words also accept a simple plural ending in s or es.
+  const plural = keyword.indexOf(" ") === -1 && !/s$/i.test(keyword) ? "(?:s|es)?" : "";
+  const pattern = new RegExp("\\b" + escaped + plural + "\\b", "i");
+  return pattern.test(text);
+}
+
+// Turn a keyword into text that is safe to put inside a regular expression.
+function escapeForRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 // Keep a date only when it is a real calendar day in "YYYY-MM-DD" form.
